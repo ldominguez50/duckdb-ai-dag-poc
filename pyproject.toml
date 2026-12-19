@@ -1,0 +1,13 @@
+[project]
+name = "duckdb-ai-dag-poc"
+version = "0.1.0"
+description = "YAML workflows for LLMs and decision models executed as SQL in DuckDB"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=2.0.1,<3",
+    "PyYAML>=6,<7",
+    "rich>=14,<16",
+]
+
+[tool.uv]
+package = false

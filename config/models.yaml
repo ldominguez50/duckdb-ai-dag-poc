@@ -1,0 +1,35 @@
+version: 1
+default_profile: openai
+profiles:
+  openai:
+    decision_mode: native
+    decision:
+      provider: openai
+      model: gpt-6-luna
+    record:
+      provider: openai
+      model: gpt-6-luna
+  jev:
+    decision_mode: native
+    decision:
+      provider: typesafe
+      model: jev-latest
+    record:
+      provider: openai
+      model: gpt-6-luna
+  anthropic:
+    decision_mode: structured
+    decision:
+      provider: anthropic
+      model: claude-haiku-5-5
+    record:
+      provider: anthropic
+      model: claude-haiku-5-5
+  ollama:
+    decision_mode: native
+    decision:
+      provider: ollama
+      model: nimble
+    record:
+      provider: ollama
+      model: llama3.2

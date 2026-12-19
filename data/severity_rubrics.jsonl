@@ -1,0 +1,20 @@
+{"rubric_id": "billing", "level": 0, "priority": "P4", "description": "General billing question or no confirmed financial impact."}
+{"rubric_id": "billing", "level": 1, "priority": "P3", "description": "Isolated refund, credit, or invoice adjustment without an active payment or close blocker."}
+{"rubric_id": "billing", "level": 2, "priority": "P2", "description": "Settled duplicate charge, blocked payment or close, or a time-sensitive financial correction."}
+{"rubric_id": "billing", "level": 3, "priority": "P1", "description": "Active material financial exposure that is getting worse and requires immediate containment."}
+{"rubric_id": "identity", "level": 0, "priority": "P4", "description": "Planned access change or information request."}
+{"rubric_id": "identity", "level": 1, "priority": "P3", "description": "One affected user or a working administrator can provide a workaround."}
+{"rubric_id": "identity", "level": 2, "priority": "P2", "description": "Multiple users blocked, or a critical administrator blocked with no fallback."}
+{"rubric_id": "identity", "level": 3, "priority": "P1", "description": "Organization-wide lockout with no working administrator or recovery path."}
+{"rubric_id": "integrations", "level": 0, "priority": "P4", "description": "Integration setup question or no production impact confirmed."}
+{"rubric_id": "integrations", "level": 1, "priority": "P3", "description": "A delayed sync or export creates a backlog, but data can be replayed or imported manually."}
+{"rubric_id": "integrations", "level": 2, "priority": "P2", "description": "A production workflow is stopped and there is no confirmed practical workaround."}
+{"rubric_id": "integrations", "level": 3, "priority": "P1", "description": "Ongoing and irreversible data loss or a widespread business-critical integration outage."}
+{"rubric_id": "reliability", "level": 0, "priority": "P4", "description": "Service question or insufficient evidence of an incident."}
+{"rubric_id": "reliability", "level": 1, "priority": "P3", "description": "Isolated service failure with a workaround or limited impact."}
+{"rubric_id": "reliability", "level": 2, "priority": "P2", "description": "Broad latency or degradation while the core workflow still functions."}
+{"rubric_id": "reliability", "level": 3, "priority": "P1", "description": "Core production functionality is unavailable across multiple users or regions, or a critical queue is completely stopped."}
+{"rubric_id": "triage", "level": 0, "priority": "P4", "description": "The report lacks the details needed to confirm impact or urgency."}
+{"rubric_id": "triage", "level": 1, "priority": "P3", "description": "Some impact is known but the evidence is ambiguous and no major blocker is established."}
+{"rubric_id": "triage", "level": 2, "priority": "P2", "description": "A confirmed time-sensitive blocker, even though ownership is unclear."}
+{"rubric_id": "triage", "level": 3, "priority": "P1", "description": "Clear evidence of an immediate and widespread operational emergency."}
