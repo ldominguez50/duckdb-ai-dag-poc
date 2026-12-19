@@ -29,12 +29,15 @@ WITH triage AS (
            decision_value(response, 'severity_signal', 'choice') AS severity_signal
     FROM triage WHERE starts_with(node, 'severity_')
 ), handoff AS (
-    SELECT run_id, row_id, profile, inferred_at, summary_fields(response) AS details
+    SELECT run_id, row_id, profile, inferred_at, node_context, summary_fields(response) AS details
     FROM triage WHERE node = 'summarize'
 )
 SELECT handoff.row_id AS ticket_id, handoff.run_id, handoff.profile, t.account,
        model_team, routing_confidence, assigned_team, severity_score, severity_metric,
-       severity_signal, rubric.priority,
+       severity_signal,
+       CASE WHEN json_exists(to_json(handoff.node_context), '$.priority')
+            THEN variant_extract_string(handoff.node_context, 'priority')
+            ELSE rubric.priority END AS priority,
        variant_extract_string(details, 'issue') AS issue,
        variant_extract_string(details, 'impact') AS impact,
        variant_extract_string(details, 'evidence') AS evidence,
@@ -58,7 +61,8 @@ WITH assessment AS (
            TRY_CAST(decision_value(response, 'relationship', 'confidence') AS DOUBLE) AS confidence
     FROM inference WHERE dag_id = 'support_incidents' AND node = 'assess_incident'
 ), guidance AS (
-    SELECT row_id, run_id, profile, inferred_at, summary_fields(response) AS details
+    SELECT row_id, run_id, profile, inferred_at, summary_fields(response) AS details,
+           variant_extract_string(node_context, 'triage_run_id') AS triage_run_id
     FROM inference WHERE dag_id = 'support_incidents' AND node = 'write_incident_note'
 )
 SELECT row_id AS ticket_id, run_id, profile, relationship, confidence,
@@ -66,7 +70,7 @@ SELECT row_id AS ticket_id, run_id, profile, relationship, confidence,
             THEN variant_extract_string(details, 'incident_id') END AS incident_id,
        variant_extract_string(details, 'evidence') AS incident_evidence,
        variant_extract_string(details, 'agent_action') AS agent_action,
-       inferred_at
+       inferred_at, triage_run_id
 FROM assessment JOIN guidance USING (row_id, run_id, profile);
 
 CREATE OR REPLACE VIEW ticket_incident_inference AS

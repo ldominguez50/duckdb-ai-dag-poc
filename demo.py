@@ -14,6 +14,7 @@ from rich.text import Text
 
 from lib import (
     DuckDBAI,
+    NodeResponse,
     ResponseStore,
     Run,
     SqlMacros,
@@ -98,7 +99,14 @@ def run_dags(
     triage = load_workflow(DEFAULT_DAG, models, db=db).run(db, on_response=writer)
     prepare_handoffs(db, triage)
     prepare_incident_input(db)
-    incidents = load_workflow(INCIDENT_DAG, models, db=db).run(db, on_response=writer)
+
+    def write_incident_response(output: NodeResponse) -> None:
+        context = {**(output.context or {}), "triage_run_id": triage.run_id}
+        writer(replace(output, context=context))
+
+    incidents = load_workflow(INCIDENT_DAG, models, db=db).run(
+        db, on_response=write_incident_response
+    )
     return triage, incidents
 
 
@@ -332,6 +340,7 @@ def main() -> None:
                 "ticket_incident_inference",
             }
             <= tables
+            or "triage_run_id" not in db.table("ticket_incident_inference").columns
         ):
             init_database(db, tickets=None)
         try:

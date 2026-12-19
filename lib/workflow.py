@@ -129,6 +129,13 @@ def load_workflow(
                 for key, expression in derived.items()
             ).replace("$", "$$")
             prepare = f"SELECT *, {columns} FROM $input"
+        context_columns = node.get("response_context", [])
+        if not isinstance(context_columns, list) or not all(
+            isinstance(column, str) for column in context_columns
+        ):
+            raise ValueError(
+                f"Node {name!r} response_context must be a list of column names"
+            )
         nodes.append(
             Node(
                 name,
@@ -138,6 +145,7 @@ def load_workflow(
                 prepare_sql=prepare,
                 model_output=True,
                 context=node.get("context"),
+                context_columns=tuple(context_columns),
             )
         )
 

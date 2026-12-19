@@ -42,7 +42,7 @@ flowchart LR
 
 Both DAGs append their model-node outputs to the same `inference` table. The table records `dag_id`, `run_id`, `row_id`, `profile`, `node`, the raw `response VARIANT`, optional `node_context`, and `inferred_at`. A repeat run appends fresh history even when the responses come from cache. Intermediate stage tables, output views, and routing tables are available only on the running connection. The `dag` schema keeps the reusable cache between connections.
 
-Two SQL views in the demo unpack the raw results. `ticket_inference` returns the latest complete triage per ticket. `ticket_incident_inference` returns the latest complete incident assessment and guidance per ticket. Each view picks the latest complete run of its own DAG.
+Two SQL views in the demo unpack the raw results. `ticket_inference` returns the latest complete triage per ticket. `ticket_incident_inference` returns the latest complete incident assessment and guidance per ticket. Each view picks the latest complete run of its own DAG. New triage runs store the assigned priority in `node_context`, and incident runs record the parent `triage_run_id`. Join on both ticket and triage run to pair matching results. Earlier runs fall back to the current rubric label and have a null parent ID where lineage was never recorded.
 
 Open `support.duckdb` in a DuckDB client to query the results.
 
@@ -54,7 +54,8 @@ ORDER BY inferred_at;
 
 SELECT t.ticket_id, t.assigned_team, t.priority, i.incident_id, i.agent_action
 FROM ticket_inference AS t
-LEFT JOIN ticket_incident_inference AS i USING (ticket_id)
+LEFT JOIN ticket_incident_inference AS i
+  ON i.ticket_id = t.ticket_id AND i.triage_run_id = t.run_id
 WHERE t.ticket_id IN ('SUP-4103', 'SUP-4104')
 ORDER BY t.ticket_id;
 ```
@@ -139,7 +140,7 @@ with duckdb.connect() as db:
     print(db.execute("SELECT row_id, response FROM inference").fetchall())
 ```
 
-For `decision` and `record` nodes, pass a backend from `load_model_profile` or implement `ModelBackend`. A generic `model` node can call any trusted DuckDB function that returns one value per input. Use `format: json` for serialized JSON output. Each model stage commits its responses independently, so earlier stages can remain in the database if a later stage fails. The runner executes SQL from workflow files with the privileges of its DuckDB connection. Use workflow definitions you trust.
+For `decision` and `record` nodes, pass a backend from `load_model_profile` or implement `ModelBackend`. A generic `model` node can call any trusted DuckDB function that returns one value per input. Use `format: json` for serialized JSON output. Use `response_context` on a model node to save selected stage columns alongside the raw response in `node_context`. Each model stage commits its responses independently, so earlier stages can remain in the database if a later stage fails. The runner executes SQL from workflow files with the privileges of its DuckDB connection. Use workflow definitions you trust.
 
 ## Repository layout
 

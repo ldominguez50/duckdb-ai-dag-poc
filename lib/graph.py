@@ -20,6 +20,7 @@ class Node:
     prepare_sql: str | None = None
     model_output: bool = False
     context: Mapping[str, str] | None = None
+    context_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ class NodeResponse:
     table: str
     context_table: str
     context: Mapping[str, str] | None
+    context_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,13 @@ class Graph:
                     if on_response is not None:
                         on_response(
                             NodeResponse(
-                                dag_id, run_id, name, output, stage, node.context
+                                dag_id,
+                                run_id,
+                                name,
+                                output,
+                                stage,
+                                node.context,
+                                node.context_columns,
                             )
                         )
                 else:

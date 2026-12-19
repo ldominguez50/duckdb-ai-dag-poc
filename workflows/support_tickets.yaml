@@ -106,6 +106,7 @@ nodes:
         missing_details: The ticket does not provide enough information to assess the issue.
   summarize:
     kind: record
+    response_context: [priority]
     offline_macro: summarize_support_ticket
     derive:
       severity_score: "TRY_CAST(decision_value(response, 'severity_score', 'score') AS DOUBLE)"

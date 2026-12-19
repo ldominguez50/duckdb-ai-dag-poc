@@ -203,7 +203,7 @@ class DecisionDagTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     db.sql("""
-                    SELECT ticket_id, run_id, relationship, incident_id
+                    SELECT ticket_id, run_id, relationship, incident_id, triage_run_id
                     FROM ticket_incident_inference ORDER BY ticket_id
                     """).fetchall(),
                     [
@@ -212,12 +212,14 @@ class DecisionDagTests(unittest.TestCase):
                             latest_incidents.run_id,
                             "different_symptom",
                             None,
+                            latest.run_id,
                         ),
                         (
                             "SUP-4104",
                             first_incidents.run_id,
                             "likely_related",
                             "INC-2601",
+                            first.run_id,
                         ),
                     ],
                 )
@@ -231,6 +233,32 @@ class DecisionDagTests(unittest.TestCase):
                     ).fetchall(),
                     [("SUP-4103", "P2"), ("SUP-4104", "P1")],
                 )
+
+    def test_incident_result_only_joins_to_its_parent_triage_run(self):
+        with duckdb.connect() as db:
+            init_database(db)
+            db.execute(MACROS.read_text())
+            prepare_ticket_input(db, "SUP-4104")
+            models = SqlMacros("test-v1")
+            first, _ = run_dags(db, models, "offline")
+            latest = self.run_with_raw(
+                db, load_workflow(DEFAULT_DAG, models, db=db), "offline"
+            )
+
+            self.assertEqual(
+                db.execute(
+                    "SELECT triage_run_id FROM ticket_incident_inference"
+                ).fetchone(),
+                (first.run_id,),
+            )
+            self.assertEqual(
+                db.execute("""
+                    SELECT t.run_id, i.incident_id FROM ticket_inference AS t
+                    LEFT JOIN ticket_incident_inference AS i
+                      ON i.ticket_id = t.ticket_id AND i.triage_run_id = t.run_id
+                """).fetchall(),
+                [(latest.run_id, None)],
+            )
 
     def test_migrates_ticket_specific_raw_history_to_dag_and_row_ids(self):
         with duckdb.connect() as db:
@@ -419,7 +447,8 @@ class DecisionDagTests(unittest.TestCase):
                 struct_pack(severity_score := 2.49::DOUBLE, severity_signal := 'test_signal')
             """)
             models = SqlMacros("fractional-score-v1")
-            first = load_workflow(DEFAULT_DAG, models, db=db).run(db)
+            workflow = load_workflow(DEFAULT_DAG, models, db=db)
+            first = self.run_with_raw(db, workflow, "offline")
             self.assertEqual(
                 db.sql(
                     f"SELECT severity_score, priority FROM {first.context_tables['summarize']}"
@@ -430,7 +459,7 @@ class DecisionDagTests(unittest.TestCase):
             db.execute(
                 "UPDATE severity_rubrics SET priority = 'P1' WHERE rubric_id = 'integrations' AND level = 2"
             )
-            second = load_workflow(DEFAULT_DAG, models, db=db).run(db)
+            second = self.run_with_raw(db, workflow, "offline")
             self.assertEqual(
                 db.sql(
                     f"SELECT priority FROM {second.context_tables['summarize']}"
@@ -439,6 +468,14 @@ class DecisionDagTests(unittest.TestCase):
             )
             self.assertEqual(
                 {k: v for k, v in second.uncached_rows.items() if v}, {"summarize": 1}
+            )
+
+            self.assertEqual(
+                db.execute("""
+                    SELECT run_id, priority FROM ticket_handoff_rows()
+                    ORDER BY inferred_at
+                """).fetchall(),
+                [(first.run_id, "P2"), (second.run_id, "P1")],
             )
 
             db.execute(
@@ -467,6 +504,9 @@ nodes:
     expression: "json_object('accepted', value > 4, 'trace', json_array(value, 42))"
   followup:
     kind: model
+    context: {name: trace}
+    derive: {unavailable: "NULL::VARCHAR"}
+    response_context: [value, unavailable]
     expression: "struct_pack(trace := variant_extract(response, 'trace'))"
 edges:
   - {from: classify, to: followup, when: "CAST(variant_extract(response, 'accepted') AS BOOLEAN)"}
@@ -492,6 +532,13 @@ edges:
             )
             self.assertTrue(
                 all(count == 0 for count in workflow.run(db).uncached_rows.values())
+            )
+
+            context = db.execute(
+                "SELECT to_json(node_context) FROM shared.node_history WHERE node = 'followup'"
+            ).fetchone()[0]
+            self.assertEqual(
+                json.loads(context), {"name": "trace", "value": 8, "unavailable": None}
             )
 
             alternate = Path(directory) / "second.yaml"

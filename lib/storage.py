@@ -7,7 +7,7 @@ from functools import partial
 import duckdb
 
 from .graph import NodeResponse
-from .sql import qualified_identifier
+from .sql import identifier, literal, qualified_identifier
 
 
 class ResponseStore:
@@ -40,14 +40,34 @@ class ResponseStore:
 
     def write(self, output: NodeResponse, *, profile: str) -> None:
         """Append the node's raw response inside its stage transaction."""
-        context = json.dumps(dict(output.context)) if output.context else None
-        source = qualified_identifier(output.table)
+        static_context = {
+            key: value
+            for key, value in (output.context or {}).items()
+            if key not in output.context_columns
+        }
+        fields = [f"{literal(key)}, ?::JSON" for key in static_context]
+        fields.extend(
+            f"{literal(column)}, {identifier(column)}"
+            for column in output.context_columns
+        )
+        context = (
+            f"json_object({', '.join(fields)})::VARIANT" if fields else "NULL::VARIANT"
+        )
+        source = qualified_identifier(
+            output.context_table if output.context_columns else output.table
+        )
         self.db.execute(
             f"""
             INSERT INTO {self.table} BY NAME
             SELECT ? AS dag_id, ? AS run_id, row_id, ? AS profile, ? AS node,
-                   response, ?::JSON::VARIANT AS node_context, current_timestamp AS inferred_at
+                   response, {context} AS node_context, current_timestamp AS inferred_at
             FROM {source}
             """,
-            [output.dag_id, output.run_id, profile, output.node, context],
+            [
+                output.dag_id,
+                output.run_id,
+                profile,
+                output.node,
+                *(json.dumps(value) for value in static_context.values()),
+            ],
         )
