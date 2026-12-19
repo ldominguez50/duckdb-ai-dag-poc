@@ -105,6 +105,8 @@ A new workflow using supported node types would supply its YAML, input relation,
 
 ## Build another DAG
 
+The [DAG authoring manual](docs/dag-authoring.md) covers workflow YAML, node configuration, entry and exit points, routing, and how to run and inspect a custom DAG.
+
 The runner supports `sql`, `model`, `decision`, and `record` nodes. Provide a source table or view with a unique, non-null `row_id`. Use `when` on edges for SQL predicates and `otherwise: true` for a fallback. First-match routing follows declaration order, and fan-out sends a row along every matching edge.
 
 Save this example as `example.yaml` at the repo root. It uses a SQL expression to demonstrate the same `VARIANT` response and persistence contract without a provider.
