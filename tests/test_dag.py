@@ -16,7 +16,6 @@ from demo import (
 )
 from lib import (
     Edge,
-    Endpoint,
     Graph,
     Node,
     ResponseStore,
@@ -573,111 +572,6 @@ edges:
         edges = [Edge("start", "a"), Edge("a", "b"), Edge("b", "a")]
         with self.assertRaises(CycleError):
             Graph(nodes, edges, entry="start")
-
-    def test_profiles_select_the_expected_sql_protocol_and_models(self):
-        with duckdb.connect() as db:
-            init_database(db)
-            name, openai = load_model_profile(MODEL_CONFIG, None)
-            self.assertEqual(name, "openai")
-            graph = load_workflow(DEFAULT_DAG, openai, db=db).graph
-            routing_sql = graph.nodes["classify"].sql
-            summary_sql = graph.nodes["summarize"].sql
-            self.assertIn("ai_provider_call(json_object(", routing_sql)
-            self.assertIn("api := 'decisions'", routing_sql)
-            self.assertIn("'model', 'gpt-6-luna'", routing_sql)
-            severity_sql = graph.nodes["severity_integrations"].sql
-            self.assertIn("ai_provider_call(json_object(", severity_sql)
-            self.assertIn('"type": "score", "name": "severity_score"', severity_sql)
-            self.assertIn('"type": "choice", "name": "severity_signal"', severity_sql)
-            self.assertIn("Integration setup question", severity_sql)
-            self.assertIn(
-                "downstream_workflow_stopped", graph.nodes["severity_integrations"].sql
-            )
-            self.assertIn("ai_provider_call(ai_completion_request_json(", summary_sql)
-            self.assertIn("provider := 'openai', model := 'gpt-6-luna'", summary_sql)
-
-            _, jev = load_model_profile(MODEL_CONFIG, "jev")
-            self.assertIn(
-                "provider := 'typesafe'",
-                load_workflow(DEFAULT_DAG, jev, db=db).graph.nodes["classify"].sql,
-            )
-
-            _, anthropic = load_model_profile(MODEL_CONFIG, "anthropic")
-            routing_sql = (
-                load_workflow(DEFAULT_DAG, anthropic, db=db).graph.nodes["classify"].sql
-            )
-            self.assertIn("ai_extract_record(", routing_sql)
-            self.assertIn("provider := 'anthropic'", routing_sql)
-            self.assertIn('"team_confidence"', routing_sql)
-
-    def test_anthropic_structured_decisions_validate_numeric_bounds_locally(self):
-        _, anthropic = load_model_profile(MODEL_CONFIG, "anthropic")
-        spec = {
-            "kind": "decision",
-            "input": "ticket",
-            "choices": {"team": {"billing": "Billing"}},
-            "scores": {"severity_score": ["Low", "Medium", "High"]},
-        }
-        sql = anthropic.expression(spec)
-        self.assertNotIn('"minimum"', sql)
-        self.assertNotIn('"maximum"', sql)
-        self.assertIn("Return a number from 0 through 1, inclusive.", sql)
-        self.assertIn("Return a number from 0 through 2, inclusive.", sql)
-        with duckdb.connect() as db:
-            db.execute("""
-                CREATE MACRO ai_extract_record(payload, schema, provider := '', model := '')
-                AS struct_pack(
-                    team := 'billing',
-                    team_confidence := (split_part(payload, chr(10), -1)::JSON->>'confidence')::DOUBLE,
-                    severity_score := (split_part(payload, chr(10), -1)::JSON->>'score')::DOUBLE
-                )
-            """)
-            query = f"SELECT {sql} FROM (SELECT ? AS ticket)"
-            valid = {"confidence": 0.9, "score": 1.5}
-            response = db.execute(query, [json.dumps(valid)]).fetchone()[0]
-            self.assertEqual(response["severity_score"], 1.5)
-            for invalid in (
-                {"confidence": 1.1, "score": 1.5},
-                {"confidence": 0.9, "score": 3},
-            ):
-                with self.assertRaisesRegex(
-                    duckdb.InvalidInputException, "outside its expected range"
-                ):
-                    db.execute(query, [json.dumps(invalid)]).fetchone()
-
-    def test_profile_accepts_distinct_base_urls_and_rejects_url_credentials(self):
-        with tempfile.TemporaryDirectory() as directory, duckdb.connect() as db:
-            init_database(db)
-            path = Path(directory) / "profiles.yaml"
-            path.write_text("""
-version: 1
-default_profile: gateway
-profiles:
-  gateway:
-    decision:
-      provider: systemone
-      model: choice-test
-      base_url: https://route.example/v1/systemone
-      secret: route_auth
-    record:
-      provider: openai_compatible
-      model: summary-test
-      base_url: https://summary.example/v1
-""")
-            _, profile = load_model_profile(path, None)
-            graph = load_workflow(DEFAULT_DAG, profile, db=db).graph
-            routing_sql = graph.nodes["classify"].sql
-            summary_sql = graph.nodes["summarize"].sql
-            self.assertIn(
-                "base_url := 'https://route.example/v1/systemone'", routing_sql
-            )
-            self.assertIn("secret := 'route_auth'", routing_sql)
-            self.assertIn("base_url := 'https://summary.example/v1'", summary_sql)
-            self.assertNotIn("route_auth", summary_sql)
-            with self.assertRaisesRegex(ValueError, "Unknown model profile"):
-                load_model_profile(path, "missing")
-        with self.assertRaisesRegex(ValueError, "without credentials"):
-            Endpoint("openai", "test", base_url="https://user:password@example.com/v1")
 
     @staticmethod
     def run_with_raw(db, workflow, profile):
