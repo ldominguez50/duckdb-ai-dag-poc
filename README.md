@@ -78,6 +78,30 @@ uv run python demo.py --profile openai --ticket SUP-4103 SUP-4104
 
 Hosted profiles send the selected model inputs to their configured endpoints. Those inputs can include ticket text and incident details. The bundled data is synthetic.
 
+## Where a shared DAG runtime helps
+
+Teams can reuse the same runner when their workflows begin with rows from a table or view and combine SQL checks, decisions, and structured model output. Each workflow supplies a YAML definition and can expose its results through a SQL view over the shared inference history.
+
+| Use case | Example workflow |
+| --- | --- |
+| Support operations | Route tickets, score severity against a team rubric, and write a handoff with relevant incident context. |
+| Data quality triage | Run SQL checks, classify the exceptions, and write a summary with the affected records and suggested owner. |
+| Invoice review | Extract invoice fields, match them against purchase orders, and send discrepancies to a review queue. |
+| Document intake | Classify incoming documents, extract fields using a type-specific schema, and flag records with missing information. |
+
+### Common infrastructure
+
+A production deployment could set up the following once and reuse it across workflows.
+
+| Shared component | What it handles |
+| --- | --- |
+| One Lambda worker and deployment pipeline | Package DuckDB and the runner, then load a versioned workflow by `dag_id`. |
+| One scheduler or job queue | Dispatch runs and apply the same retry and failure-handling policies. |
+| PostgreSQL connection and result storage | Read bounded batches and store run status and raw node responses durably. |
+| Model profiles, credentials, and monitoring | Reuse endpoint configuration and collect logs and metrics tagged by DAG and run. |
+
+A new workflow using supported node types would supply its YAML, input relation, output view, and trigger configuration. The current PoC demonstrates the shared runner and inference storage locally in DuckDB.
+
 ## Build another DAG
 
 The runner supports `sql`, `model`, `decision`, and `record` nodes. Provide a source table or view with a unique, non-null `row_id`. Use `when` on edges for SQL predicates and `otherwise: true` for a fallback. First-match routing follows declaration order, and fan-out sends a row along every matching edge.
