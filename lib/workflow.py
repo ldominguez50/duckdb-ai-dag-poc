@@ -2,16 +2,18 @@
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 import yaml
+from pydantic import ValidationError
 
 from .graph import Edge, Graph, Node, NodeResponse, Run
-from .models import ModelBackend
+from .models import DuckDBAI, ModelBackend, SqlMacros
 from .sql import identifier, literal, qualified_identifier
+from .workflow_spec import ExpressionSpec, ScoreSpec, SqlSpec, WorkflowSpec
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,9 @@ class Workflow:
 
 
 def resolve_scores(
-    db: duckdb.DuckDBPyConnection | None, references: Mapping, node_name: str
+    db: duckdb.DuckDBPyConnection | None,
+    references: dict[str, ScoreSpec],
+    node_name: str,
 ) -> dict[str, list[str]]:
     if not references:
         return {}
@@ -43,8 +47,8 @@ def resolve_scores(
         )
     scores = {}
     for field, reference in references.items():
-        table = qualified_identifier(reference["table"])
-        rubric = reference["rubric"]
+        table = qualified_identifier(reference.table)
+        rubric = reference.rubric
         rows = db.execute(
             f"SELECT level, description FROM {table} WHERE rubric_id = ? ORDER BY level",
             [rubric],
@@ -65,44 +69,41 @@ def load_workflow(
     *,
     db: duckdb.DuckDBPyConnection | None = None,
 ) -> Workflow:
-    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if spec["version"] != 1:
-        raise ValueError("Only workflow version 1 is supported")
+    backend = None
+    if isinstance(models, SqlMacros):
+        backend = "offline"
+    elif isinstance(models, DuckDBAI):
+        backend = "live"
+    try:
+        spec = WorkflowSpec.model_validate(
+            yaml.safe_load(path.read_text(encoding="utf-8")),
+            context={"backend": backend},
+            extra="forbid" if backend or models is None else None,
+        )
+    except ValidationError as error:
+        error.add_note(f"Workflow file: {path}")
+        raise
+
     nodes = []
-    for name, node in spec["nodes"].items():
-        declared_kind = node["kind"]
-        # Keep existing YAML and the ModelBackend kind values compatible.
-        kind = {
-            "expression": "model",
-            "structured_output": "record",
-        }.get(declared_kind, declared_kind)
-        routing = node.get("routing", "first_match")
-        if kind == "sql":
-            nodes.append(Node(name, node["query"].strip(), routing=routing))
+    for name, node in spec.nodes.items():
+        if isinstance(node, SqlSpec):
+            nodes.append(Node(name, node.query.strip(), routing=node.routing))
             continue
-        if kind not in {"decision", "record", "model"}:
-            raise ValueError(f"Unknown node kind {declared_kind!r} for {name}")
-        scores = resolve_scores(db, node.get("scores", {}), name)
-        if scores.keys() & node.get("choices", {}).keys():
-            raise ValueError(
-                f"Node {name!r} uses the same field as a choice and a score"
-            )
-        if kind == "model":
-            expression = node["expression"]
-            encoding = node.get("format", "value")
-            if encoding not in {"json", "value"}:
-                raise ValueError(
-                    f"Unknown response format {encoding!r} for node {name!r}"
-                )
-            provider_json = encoding == "json"
+        scores = resolve_scores(db, node.scores, name)
+        if isinstance(node, ExpressionSpec):
+            expression = node.expression
+            provider_json = node.format == "json"
         else:
             if models is None:
                 raise ValueError(f"Node {name!r} requires a model backend")
-            expression = models.expression({**node, "kind": kind, "scores": scores})
+            # Keep the ModelBackend kind values compatible with custom backends.
+            kind = "record" if node.kind == "structured_output" else node.kind
+            settings = node.model_dump(by_alias=True, exclude_unset=True)
+            expression = models.expression({**settings, "kind": kind, "scores": scores})
             provider_json = models.returns_provider_json(kind)
         expression = expression.replace("$", "$$")
         source = "$input"
-        if context := node.get("context"):
+        if context := node.context:
             constants = ", ".join(
                 f"{literal(value)} AS {identifier(key)}"
                 for key, value in context.items()
@@ -122,54 +123,35 @@ def load_workflow(
         # Offline macro changes and live schema/prompt/model changes invalidate their cache.
         version = [
             models.revision if models else "sql-expression-v1",
-            node.get("revision", 1),
+            node.revision,
         ]
         if scores:
             version.append(scores)
         revision = json.dumps(version)
         prepare = None
-        if derived := node.get("derive"):
+        if derived := node.derive:
             columns = ", ".join(
                 f"({expression}) AS {identifier(key)}"
                 for key, expression in derived.items()
             ).replace("$", "$$")
             prepare = f"SELECT *, {columns} FROM $input"
-        context_columns = node.get("response_context", [])
-        if not isinstance(context_columns, list) or not all(
-            isinstance(column, str) for column in context_columns
-        ):
-            raise ValueError(
-                f"Node {name!r} response_context must be a list of column names"
-            )
         nodes.append(
             Node(
                 name,
                 query,
-                routing=routing,
+                routing=node.routing,
                 cache_version=revision,
                 prepare_sql=prepare,
                 model_output=True,
-                context=node.get("context"),
-                context_columns=tuple(context_columns),
+                context=node.context,
+                context_columns=tuple(node.response_context),
             )
         )
 
-    edges = []
-    for edge in spec["edges"]:
-        if ("when" in edge) == (edge.get("otherwise") is True):
-            raise ValueError(
-                "Each edge requires either a SQL predicate or otherwise: true"
-            )
-        edges.append(Edge(edge["from"], edge["to"], edge.get("when")))
-    graph = Graph(nodes, edges, entry=spec["entry"])
-    outputs = tuple(spec["outputs"])
-    if not outputs or set(outputs) - graph.nodes.keys():
-        raise ValueError("Workflow outputs must name existing nodes")
-    source = spec["source"].strip()
+    edges = [Edge(edge.source, edge.to, edge.when) for edge in spec.edges]
+    graph = Graph(nodes, edges, entry=spec.entry)
+    source = spec.source.strip()
     if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){0,2}", source, flags=re.ASCII):
         table = qualified_identifier(source)
         source = f"SELECT * FROM {table}"
-    dag_id = spec.get("dag_id", path.stem)
-    if not isinstance(dag_id, str) or not dag_id.strip():
-        raise ValueError("Workflow dag_id must be a nonempty string")
-    return Workflow(dag_id, graph, source, outputs)
+    return Workflow(spec.dag_id or path.stem, graph, source, tuple(spec.outputs))

@@ -79,6 +79,8 @@ standard [('B', 'standard')]
 | `nodes` | Each node's name and settings, including its required `kind`. |
 | `edges` | Connections between declared nodes, in routing order. Use `edges: []` for a single-node workflow. |
 
+`load_workflow` checks the YAML before compiling it. Errors identify the field to fix, such as `nodes.summarize.structured_output.schema` for a missing schema with a live backend or `edges.0` for an invalid first edge. Quote values like `"on"` or `"123"` when you want YAML to read them as text.
+
 Every input row needs a unique, non-null `row_id`. If your table already has a unique ID, give it that name in the source query.
 
 ```yaml
