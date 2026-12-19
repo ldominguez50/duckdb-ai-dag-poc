@@ -70,13 +70,18 @@ def load_workflow(
         raise ValueError("Only workflow version 1 is supported")
     nodes = []
     for name, node in spec["nodes"].items():
-        kind = node["kind"]
+        declared_kind = node["kind"]
+        # Keep existing YAML and the ModelBackend kind values compatible.
+        kind = {
+            "expression": "model",
+            "structured_output": "record",
+        }.get(declared_kind, declared_kind)
         routing = node.get("routing", "first_match")
         if kind == "sql":
             nodes.append(Node(name, node["query"].strip(), routing=routing))
             continue
         if kind not in {"decision", "record", "model"}:
-            raise ValueError(f"Unknown node kind {kind!r} for {name}")
+            raise ValueError(f"Unknown node kind {declared_kind!r} for {name}")
         scores = resolve_scores(db, node.get("scores", {}), name)
         if scores.keys() & node.get("choices", {}).keys():
             raise ValueError(
@@ -93,7 +98,7 @@ def load_workflow(
         else:
             if models is None:
                 raise ValueError(f"Node {name!r} requires a model backend")
-            expression = models.expression({**node, "scores": scores})
+            expression = models.expression({**node, "kind": kind, "scores": scores})
             provider_json = models.returns_provider_json(kind)
         expression = expression.replace("$", "$$")
         source = "$input"

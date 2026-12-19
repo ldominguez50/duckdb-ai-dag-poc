@@ -130,13 +130,13 @@ def configure_models(
             if value is not None
         },
     )
-    record = replace(
+    structured_output = replace(
         backend.record,
         **{
             key: value
             for key, value in {
-                "provider": args.record_provider,
-                "model": args.record_model,
+                "provider": args.structured_output_provider,
+                "model": args.structured_output_model,
             }.items()
             if value is not None
         },
@@ -145,9 +145,12 @@ def configure_models(
     db.execute("LOAD ai")
     description = (
         f"Live profile {name} · decisions {decision.provider}/{decision.model} "
-        f"({backend.decision_mode}) · summaries {record.provider}/{record.model}"
+        f"({backend.decision_mode}) · structured output "
+        f"{structured_output.provider}/{structured_output.model}"
     )
-    return name, description, replace(backend, decision=decision, record=record)
+    return name, description, replace(
+        backend, decision=decision, record=structured_output
+    )
 
 
 QUEUE_COLORS = {
@@ -311,8 +314,16 @@ def main() -> None:
         "--decision-provider", help="Override the live routing provider"
     )
     parser.add_argument("--decision-model", help="Override the live routing model")
-    parser.add_argument("--record-provider", help="Override the live summary provider")
-    parser.add_argument("--record-model", help="Override the live summary model")
+    parser.add_argument(
+        "--structured-output-provider",
+        "--record-provider",
+        help="Override the live structured output provider",
+    )
+    parser.add_argument(
+        "--structured-output-model",
+        "--record-model",
+        help="Override the live structured output model",
+    )
     args = parser.parse_args()
 
     if not args.db.is_file():

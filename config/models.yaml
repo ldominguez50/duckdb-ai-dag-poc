@@ -6,7 +6,7 @@ profiles:
     decision:
       provider: openai
       model: gpt-6-luna
-    record:
+    structured_output:
       provider: openai
       model: gpt-6-luna
   jev:
@@ -14,7 +14,7 @@ profiles:
     decision:
       provider: typesafe
       model: jev-latest
-    record:
+    structured_output:
       provider: openai
       model: gpt-6-luna
   anthropic:
@@ -22,7 +22,7 @@ profiles:
     decision:
       provider: anthropic
       model: claude-haiku-5-5
-    record:
+    structured_output:
       provider: anthropic
       model: claude-haiku-5-5
   ollama:
@@ -30,6 +30,6 @@ profiles:
     decision:
       provider: ollama
       model: nimble
-    record:
+    structured_output:
       provider: ollama
       model: llama3.2

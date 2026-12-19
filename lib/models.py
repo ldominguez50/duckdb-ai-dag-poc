@@ -13,7 +13,10 @@ from .sql import identifier, literal
 
 
 class ModelBackend(Protocol):
-    """Compile a model node into one DuckDB expression."""
+    """Compile decision and structured output nodes into DuckDB expressions.
+
+    Backends receive the kind values "decision" and "record".
+    """
 
     @property
     def revision(self) -> str: ...
@@ -233,10 +236,11 @@ def load_model_profile(path: Path, name: str | None) -> tuple[str, DuckDBAI]:
     profile = profiles[name]
     try:
         decision = Endpoint(**profile["decision"])
-        record = Endpoint(**profile["record"])
+        output_key = "structured_output" if "structured_output" in profile else "record"
+        record = Endpoint(**profile[output_key])
     except (KeyError, TypeError) as error:
         raise ValueError(
-            f"Profile {name!r} must define decision and record endpoints"
+            f"Profile {name!r} must define decision and structured output endpoints"
         ) from error
     return name, DuckDBAI(
         decision, record, decision_mode=profile.get("decision_mode", "native")

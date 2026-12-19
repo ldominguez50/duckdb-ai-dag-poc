@@ -14,7 +14,7 @@ entry: score
 outputs: [urgent, standard]
 nodes:
   score:
-    kind: model
+    kind: expression
     format: json
     expression: "json_object('score', urgency * 2)"
   urgent:
@@ -95,11 +95,13 @@ Rows reach an exit when they arrive at a node with no outgoing edges. Use `outpu
 | `kind` | Use it to | Main fields |
 | --- | --- | --- |
 | `sql` | Filter, join, or reshape rows. | `query` |
-| `model` | Save one result per row in `response`. The result can come from SQL alone or from a model call. | `expression`, optional `format` |
+| `expression` | Save the result of a SQL expression in `response` for each row. | `expression`, optional `format` |
 | `decision` | Pick a label or assign a score. | `input`, `choices` or `scores` for live runs |
-| `record` | Extract or generate a record with named fields. | `input`, `instructions` and `schema` for live runs |
+| `structured_output` | Extract or generate named fields using a schema. | `input`, `instructions` and `schema` for live runs |
 
-Put each example under a node name in `nodes`. For offline decision and record nodes, set `offline_macro` to a SQL macro you register on the connection.
+Put each example under a node name in `nodes`. For offline decision and structured output nodes, set `offline_macro` to a SQL macro you register on the connection.
+
+Existing YAML can still use `model` for `expression` and `record` for `structured_output`.
 
 ### SQL nodes
 
@@ -115,12 +117,12 @@ query: |
 
 Write `$$` for a literal dollar sign in a SQL node's query.
 
-### One response per row (`kind: model`)
+### Expression nodes
 
-Use `kind: model` when you want the runner to save the result of an expression in the `response` column. The expression can be a simple SQL calculation, like the outage check below, or a SQL function that calls a model. Use `kind: sql` when you want to write a query that controls which rows and columns come out.
+An expression can be a simple SQL calculation, like the outage check below, or a SQL function that calls a model. The node saves one result per row in the `response` column.
 
 ```yaml
-kind: model
+kind: expression
 format: value
 expression: "struct_pack(escalate := contains(subject_lower, 'outage'))"
 ```
@@ -153,12 +155,12 @@ Create the rubric table before calling `load_workflow(..., db=db)`. It needs col
 
 Decision responses vary by backend. The support demo reads labels, confidence, and scores through its `decision_value(response, field, attribute)` macro. Register the macro on your connection to reuse it. [See the macro definition](../sql/support_views.sql).
 
-### Record nodes
+### Structured output nodes
 
 Use `instructions` to tell the model what to do and `schema` to describe the result as JSON Schema. This example reads `queue` from a decision response that stores it as a top-level field.
 
 ```yaml
-kind: record
+kind: structured_output
 derive:
   assigned_queue: "variant_extract_string(response, 'queue')"
 input: "json_object('queue', assigned_queue, 'message', message)::VARIANT"
@@ -173,20 +175,20 @@ response_context: [assigned_queue]
 offline_macro: write_queue_handoff
 ```
 
-### Options for model responses
+### Options for saving responses
 
-`model`, `decision`, and `record` share these optional fields.
+`expression`, `decision`, and `structured_output` share these optional fields.
 
 | Field | What it does |
 | --- | --- |
-| `derive` | Adds columns from SQL expressions before the model runs. |
+| `derive` | Adds columns from SQL expressions before the node computes its response. |
 | `context` | Adds fixed string columns and saves them in `node_context` when using `ResponseStore`. |
 | `response_context` | Names other columns for `ResponseStore` to save in `node_context`. |
 | `revision` | Defaults to `1`. Change it to refresh cached results after a change such as editing a macro without renaming it. |
 
-Each of these nodes writes its result to `response` and passes the other columns along. To keep an earlier response, copy it to a new column with `derive` or a SQL node before the next model call. The runner reserves `response`, `model_result`, and `__dag_key`.
+Each of these nodes writes its result to `response` and passes the other columns along. To keep an earlier response, copy it to a new column with `derive` or a SQL node before the next response replaces it. The runner reserves `response`, `model_result`, and `__dag_key`.
 
-### Run decisions and records offline or live
+### Run decisions and structured output offline or live
 
 - **Offline**. Register the SQL macros on the same connection you use to run the workflow. Each `offline_macro` takes the node's `input` as its only argument and returns a value such as a struct. Pass `SqlMacros(revision="queue-macros-v1")` as the second argument to `load_workflow`. Update that revision when you edit the macros. [See the demo macros](../sql/support_macros.sql).
 - **Live**. Configure credentials and run `INSTALL ai FROM community` and `LOAD ai` on the same DuckDB connection. Call `name, backend = load_model_profile(Path("config/models.yaml"), name=None)` and pass `backend` as the second argument to `load_workflow`. You can use `name` to label saved responses with `ResponseStore.writer(name)`. [See the live setup](../README.md#live-model-profiles).
@@ -222,13 +224,13 @@ Read these results before closing the DuckDB connection.
 
 | Field | Contents |
 | --- | --- |
-| `run.tables[node]` | A SQL node's full result, or a model node's `row_id` and `response` columns. |
+| `run.tables[node]` | A SQL node's full result, or the `row_id` and `response` columns from an expression, decision, or structured output node. |
 | `run.context_tables[node]` | The full result, including the columns used by edge conditions. |
 | `run.routes[node]` | Which edge each row took. `edge_index` starts at 0 for each node. With no fallback, unmatched rows have a null index in `first_match` and no route entry in `fan_out`. |
-| `run.uncached_rows[node]` | How many rows the model node evaluated without using cached results. |
+| `run.uncached_rows[node]` | How many responses the node computed without using cached results. |
 | `run.sql` | SQL statements the runner executed, in order. |
 
-Use a DuckDB file to keep the cache and saved responses after closing the connection. `ResponseStore` saves every model response, including intermediate results and cached responses. Nodes commit separately, so history can contain partial runs. Filter by `dag_id` and `run_id` and check that the outputs you expect are present.
+Use a DuckDB file to keep the cache and saved responses after closing the connection. `ResponseStore` saves responses from expression, decision, and structured output nodes, including intermediate results and cached responses. Nodes commit separately, so history can contain partial runs. Filter by `dag_id` and `run_id` and check that the outputs you expect are present.
 
 If a row takes an unexpected route, check its values in `run.context_tables` and try the `when` condition on that row. If DuckDB can't resolve a name, check that the column, table, macro, or function is available on the same connection. Use YAML you trust because its SQL runs with the connection's privileges.
 

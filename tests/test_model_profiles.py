@@ -18,6 +18,37 @@ class ModelProfileTests(unittest.TestCase):
         self.assertEqual(name, "openai")
         self.assertEqual(profile, load_model_profile(MODEL_CONFIG, "openai")[1])
 
+    def test_renamed_node_kinds_preserve_sql_and_cache_versions(self):
+        spec = """
+version: 1
+entry: score
+source: SELECT 'example' AS row_id, 4 AS urgency
+outputs: [summarize]
+nodes:
+  score:
+    kind: expression
+    expression: "urgency * 2"
+  summarize:
+    kind: structured_output
+    input: "json_object('score', response)"
+    instructions: Write a short summary.
+    schema: {type: object}
+edges:
+  - {from: score, to: summarize, otherwise: true}
+"""
+        _, profile = load_model_profile(MODEL_CONFIG, "openai")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.yaml"
+            path.write_text(spec)
+            renamed = load_workflow(path, profile)
+            path.write_text(
+                spec.replace("kind: expression", "kind: model").replace(
+                    "kind: structured_output", "kind: record"
+                )
+            )
+            legacy = load_workflow(path, profile)
+            self.assertEqual(renamed.graph.nodes, legacy.graph.nodes)
+
     def test_all_profiles_compile_both_demo_workflows(self):
         profiles = (
             ("openai", "native", "openai", "gpt-6-luna", "openai", "gpt-6-luna"),
@@ -217,7 +248,7 @@ profiles:
             ("version: 2", "Only model configuration version 1"),
             (
                 "version: 1\ndefault_profile: test\nprofiles: {test: {decision: {provider: openai, model: sample}}}",
-                "must define decision and record endpoints",
+                "must define decision and structured output endpoints",
             ),
             (
                 """version: 1

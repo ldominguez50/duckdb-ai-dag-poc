@@ -18,7 +18,7 @@ nodes:
         different_symptom: There is a candidate, but the observed symptom or error is different.
         insufficient_evidence: There is no catalog candidate, or the evidence does not establish a match.
   write_incident_note:
-    kind: record
+    kind: structured_output
     offline_macro: write_ticket_incident_note
     derive:
       relationship: "decision_value(response, 'relationship', 'choice')"

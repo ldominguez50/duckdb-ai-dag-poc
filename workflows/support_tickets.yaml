@@ -105,7 +105,7 @@ nodes:
         conflicting_signals: The ticket provides plausible signals for more than one queue.
         missing_details: The ticket does not provide enough information to assess the issue.
   summarize:
-    kind: record
+    kind: structured_output
     response_context: [priority]
     offline_macro: summarize_support_ticket
     derive:

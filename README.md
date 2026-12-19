@@ -1,6 +1,6 @@
 # DuckDB AI DAG PoC
 
-Define workflows that combine SQL, decision models, and structured LLM output in YAML. A Python runner compiles the graph into SQL and executes it on one DuckDB connection. SQL predicates route each input row through the graph, and model nodes expose their raw responses as DuckDB `VARIANT` values.
+Define workflows that combine SQL, decision models, and structured LLM output in YAML. A Python runner compiles the graph into SQL and executes it on one DuckDB connection. SQL predicates route each input row through the graph, and expression, decision, and structured output nodes return DuckDB `VARIANT` values.
 
 The included demo triages support tickets and checks them against a synthetic incident catalog. The default offline profile uses deterministic DuckDB macros, so you can try both workflows without API keys or the AI extension.
 
@@ -40,7 +40,7 @@ flowchart LR
 - [Ticket triage](workflows/support_tickets.yaml) chooses a support queue with a decision node. Conditional edges select the queue's severity rubric or fall back to Manual Triage. Each branch converges on a structured handoff with the issue, impact, evidence, and first check. Edit the `severity_rubrics` table to change the scoring descriptions and priority labels.
 - [Incident enrichment](workflows/support_incidents.yaml) assesses the ticket against the newest active incident in its assigned queue and writes evidence and a next action. The demo prepares the enrichment input from the current triage run and the `support_incidents` table.
 
-Both DAGs append their model-node outputs to the same `inference` table. The table records `dag_id`, `run_id`, `row_id`, `profile`, `node`, the raw `response VARIANT`, optional `node_context`, and `inferred_at`. A repeat run appends fresh history even when the responses come from cache. Intermediate stage tables, output views, and routing tables are available only on the running connection. The `dag` schema keeps the reusable cache between connections.
+Both DAGs append their decisions and structured responses to the same `inference` table. The table records `dag_id`, `run_id`, `row_id`, `profile`, `node`, the raw `response VARIANT`, optional `node_context`, and `inferred_at`. A repeat run appends fresh history even when the responses come from cache. Intermediate stage tables, output views, and routing tables are available only on the running connection. The `dag` schema keeps the reusable cache between connections.
 
 Two SQL views in the demo unpack the raw results. `ticket_inference` returns the latest complete triage per ticket. `ticket_incident_inference` returns the latest complete incident assessment and guidance per ticket. Each view picks the latest complete run of its own DAG. New triage runs store the assigned priority in `node_context`, and incident runs record the parent `triage_run_id`. Join on both ticket and triage run to pair matching results. Earlier runs fall back to the current rubric label and have a null parent ID where lineage was never recorded.
 
@@ -107,7 +107,7 @@ A new workflow using supported node types would supply its YAML, input relation,
 
 The [DAG authoring manual](docs/dag-authoring.md) covers workflow YAML, node configuration, entry and exit points, routing, and how to run and inspect a custom DAG.
 
-The runner supports `sql`, `model`, `decision`, and `record` nodes. Provide a source table or view with a unique, non-null `row_id`. Use `when` on edges for SQL predicates and `otherwise: true` for a fallback. First-match routing follows declaration order, and fan-out sends a row along every matching edge.
+The runner supports `sql`, `expression`, `decision`, and `structured_output` nodes. Provide a source table or view with a unique, non-null `row_id`. Use `when` on edges for SQL predicates and `otherwise: true` for a fallback. First-match routing follows declaration order, and fan-out sends a row along every matching edge.
 
 Save this example as `example.yaml` at the repo root. It uses a SQL expression to demonstrate the same `VARIANT` response and persistence contract without a provider.
 
@@ -119,7 +119,7 @@ entry: score
 outputs: [score]
 nodes:
   score:
-    kind: model
+    kind: expression
     format: json
     expression: "json_object('score', urgency * 2)"
 edges: []
@@ -142,7 +142,7 @@ with duckdb.connect() as db:
     print(db.execute("SELECT row_id, response FROM inference").fetchall())
 ```
 
-For `decision` and `record` nodes, pass a backend from `load_model_profile` or implement `ModelBackend`. A generic `model` node can call any trusted DuckDB function that returns one value per input. Use `format: json` for serialized JSON output. Use `response_context` on a model node to save selected stage columns alongside the raw response in `node_context`. Each model stage commits its responses independently, so earlier stages can remain in the database if a later stage fails. The runner executes SQL from workflow files with the privileges of its DuckDB connection. Use workflow definitions you trust.
+For `decision` and `structured_output` nodes, pass a backend from `load_model_profile` or implement `ModelBackend`. An `expression` node can call any trusted DuckDB function that returns one value per input. Use `format: json` for serialized JSON output. Use `response_context` to save selected columns alongside the raw response in `node_context`. Each node commits its responses independently, so earlier stages can remain in the database if a later stage fails. The runner executes SQL from workflow files with the privileges of its DuckDB connection. Use workflow definitions you trust.
 
 ## Repository layout
 
