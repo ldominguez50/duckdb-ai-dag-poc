@@ -103,6 +103,8 @@ A production deployment could set up the following once and reuse it across work
 
 A new workflow using supported node types would supply its YAML, input relation, output view, and trigger configuration. The current PoC demonstrates the shared runner and inference storage locally in DuckDB.
 
+The [enterprise DAG service architecture](docs/enterprise-dag-service.md) describes how teams could register workflows and run them through a shared Lambda worker backed by Postgres.
+
 ## Build another DAG
 
 The [DAG authoring manual](docs/dag-authoring.md) covers workflow YAML, node configuration, entry and exit points, routing, and how to run and inspect a custom DAG.

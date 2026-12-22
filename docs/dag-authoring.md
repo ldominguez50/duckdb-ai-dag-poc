@@ -222,7 +222,19 @@ The receiving node checks that every incoming `row_id` is unique and non-null be
 
 ## Read results and debug a run
 
-Read these results before closing the DuckDB connection.
+On a long-lived connection, scope each run with a context manager. Fetch results before leaving the block.
+
+```python
+with workflow.run(db, cache_namespace="development") as run:
+    for name in workflow.outputs:
+        print(db.execute(f"SELECT * FROM {run.tables[name]}").fetchall())
+```
+
+Alternatively, call `run.close()` before closing the connection. Closing a run releases its result tables, views and routes. Other runs and caller tables remain available. Scratch tables are released during execution, and a failed run cleans up its temporary objects automatically.
+
+Pass `cache=False` to `workflow.run` or `graph.run` to skip cache reads and writes. SQL-only graphs without cache versions also avoid creating the `dag` schema. For a read-only database, omit persistent response writers and use read-only workflow queries. The runner manages its own stage transactions, so start outside an active transaction.
+
+Cache entries include full rows. Reuse requires matching namespace (default `default`), DAG ID, node name, SQL, revision, input and output schemas, and row content. Bump the revision when external data or macro behavior changes without changing those inputs. The new cache format ignores previous POC cache tables and leaves them intact. Expect a cold first run, including new model calls for live profiles.
 
 | Field | Contents |
 | --- | --- |

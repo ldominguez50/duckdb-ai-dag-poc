@@ -28,9 +28,16 @@ class Workflow:
         db: duckdb.DuckDBPyConnection,
         *,
         on_response: Callable[[NodeResponse], None] | None = None,
+        cache: bool = True,
+        cache_namespace: str = "default",
     ) -> Run:
         return self.graph.run(
-            db, self.source_sql, dag_id=self.dag_id, on_response=on_response
+            db,
+            self.source_sql,
+            dag_id=self.dag_id,
+            on_response=on_response,
+            cache=cache,
+            cache_namespace=cache_namespace,
         )
 
 

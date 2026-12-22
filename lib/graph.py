@@ -2,10 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
 from hashlib import sha256
 from string import Template
+from typing import Self
 from uuid import uuid4
 
 import duckdb
@@ -45,12 +47,23 @@ class NodeResponse:
 class Run:
     dag_id: str
     run_id: str
-    # Run relations are available for the lifetime of the connection.
+    # Run relations last until close() or connection teardown.
     tables: dict[str, str]
     context_tables: dict[str, str]
     routes: dict[str, str]
     uncached_rows: dict[str, int]
     sql: tuple[str, ...]
+    _cleanup: ExitStack = field(default_factory=ExitStack, repr=False, compare=False)
+
+    def close(self) -> None:
+        """Release this run's temporary results without closing the connection."""
+        self._cleanup.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
 
 class Graph:
@@ -95,7 +108,31 @@ class Graph:
         *,
         dag_id: str = "ad_hoc",
         on_response: Callable[[NodeResponse], None] | None = None,
+        cache: bool = True,
+        cache_namespace: str = "default",
     ) -> Run:
+        with ExitStack() as results:
+            return self._execute(
+                db,
+                source_sql,
+                dag_id,
+                on_response,
+                cache,
+                cache_namespace,
+                results,
+            )
+
+    def _execute(
+        self,
+        db,
+        source_sql,
+        dag_id,
+        on_response,
+        cache,
+        cache_namespace,
+        results: ExitStack,
+    ) -> Run:
+        scratch = results.enter_context(ExitStack())
         run_id = uuid4().hex[:12]
         statements: list[str] = []
         tables: dict[str, str] = {}
@@ -108,11 +145,22 @@ class Graph:
             statements.append(sql.strip())
             return db.execute(sql)
 
-        execute("CREATE SCHEMA IF NOT EXISTS dag")
+        def track(stack, name, kind="TABLE"):
+            stack.callback(db.execute, f"DROP {kind} IF EXISTS {name}")
+            return name
+
+        edge_cleanup: dict[Edge, ExitStack] = {}
+
+        def track_edge(edge, table):
+            stack = results.enter_context(ExitStack())
+            edge_cleanup[edge] = stack
+            return track(stack, table)
+
+        schema_ready = False
         for index, name in enumerate(self.order):
             node = self.nodes[name]
             stage = f"temp.main.run_{run_id}_{index}"
-            inputs = f"{stage}_inputs"
+            inputs = track(scratch, f"{stage}_inputs")
             if name == self.entry:
                 input_query = source_sql
             else:
@@ -125,6 +173,8 @@ class Graph:
                     input=f"({input_query}) AS input_rows"
                 )
             execute(f"CREATE TEMP TABLE {inputs} AS {input_query}")
+            for edge in self.incoming.get(name, []):
+                edge_cleanup.pop(edge).close()
             invalid_ids = execute(f"""
                 SELECT row_id FROM {inputs}
                 GROUP BY row_id HAVING row_id IS NULL OR count(*) > 1 LIMIT 1
@@ -134,13 +184,23 @@ class Graph:
 
             execute("BEGIN TRANSACTION")
             try:
-                if node.cache_version is None:
+                track(results, stage)
+                if node.cache_version is None or not cache:
+                    if node.cache_version is not None:
+                        uncached[name] = execute(
+                            f"SELECT count(*) FROM {inputs}"
+                        ).fetchone()[0]
                     query = Template(node.sql).substitute(input=inputs)
                     execute(f"CREATE TEMP TABLE {stage} AS {query}")
                 else:
-                    uncached[name] = self._run_cached(execute, node, stage, inputs)
+                    if not schema_ready:
+                        execute("CREATE SCHEMA IF NOT EXISTS dag")
+                        schema_ready = True
+                    uncached[name] = self._run_cached(
+                        execute, node, stage, inputs, (cache_namespace, dag_id), scratch
+                    )
                 if node.model_output:
-                    output = f"{stage}_output"
+                    output = track(results, f"{stage}_output", "VIEW")
                     execute(
                         f"CREATE TEMP VIEW {output} AS SELECT row_id, response FROM {stage}"
                     )
@@ -159,34 +219,60 @@ class Graph:
                 else:
                     output = stage
                 execute("COMMIT")
-            except Exception:
+            except BaseException:
                 execute("ROLLBACK")
                 raise
+            scratch.close()
             tables[name] = output
             context_tables[name] = stage
 
             if self.outgoing[name]:
-                route_table = f"{stage}_routes"
+                route_table = track(results, f"{stage}_routes")
                 routes[name] = route_table
-                edge_tables.update(self._route(execute, node, stage, route_table))
+                edge_tables.update(
+                    self._route(execute, node, stage, route_table, track_edge)
+                )
         return Run(
-            dag_id, run_id, tables, context_tables, routes, uncached, tuple(statements)
+            dag_id,
+            run_id,
+            tables,
+            context_tables,
+            routes,
+            uncached,
+            tuple(statements),
+            results.pop_all(),
         )
 
-    def _run_cached(self, execute, node: Node, stage: str, inputs: str) -> int:
-        # The version covers model settings or macros defined outside the SQL string.
-        digest = sha256(
-            repr((node.name, node.cache_version, node.sql)).encode()
-        ).hexdigest()
-        cache = f"dag.cache_{digest[:24]}"
+    def _run_cached(
+        self, execute, node: Node, stage: str, inputs: str, scope, scratch
+    ) -> int:
         keyed = f"{inputs}_keyed"
         pending = f"{inputs}_pending"
+        for table in (keyed, pending):
+            scratch.callback(execute, f"DROP TABLE IF EXISTS {table}")
         prepared = Template(node.sql)
         execute(f"""
             CREATE TEMP TABLE {keyed} AS
             SELECT src.*, sha256(to_json(src)) AS __dag_key FROM {inputs} AS src
         """)
         empty_query = prepared.substitute(input=keyed)
+
+        # Bind without running models. A cache table fixes column types on first
+        # creation, so both source and result schemas must participate in reuse.
+        def schema(query):
+            return tuple(row[:2] for row in execute(f"DESCRIBE ({query})").fetchall())
+
+        identity = (
+            "v2",
+            scope,
+            node.name,
+            node.cache_version,
+            node.sql,
+            schema(f"SELECT * FROM {inputs}"),
+            schema(empty_query),
+        )
+        digest = sha256(repr(identity).encode()).hexdigest()
+        cache = f"dag.cache_{digest[:24]}"
         execute(
             f"CREATE TABLE IF NOT EXISTS {cache} AS SELECT * FROM ({empty_query}) LIMIT 0"
         )
@@ -198,6 +284,7 @@ class Graph:
         pending_count = execute(f"SELECT count(*) FROM {pending}").fetchone()[0]
         if pending_count:
             result = f"{inputs}_result"
+            scratch.callback(execute, f"DROP TABLE IF EXISTS {result}")
             query = prepared.substitute(input=pending)
             execute(f"CREATE TEMP TABLE {result} AS {query}")
             mismatch = execute(f"""
@@ -221,7 +308,7 @@ class Graph:
         return pending_count
 
     def _route(
-        self, execute, node: Node, stage: str, route_table: str
+        self, execute, node: Node, stage: str, route_table: str, track_edge
     ) -> dict[Edge, str]:
         edges = self.outgoing[node.name]
         cases = [
@@ -253,7 +340,7 @@ class Graph:
         execute(f"CREATE TEMP TABLE {route_table} AS {query}")
         outputs = {}
         for index, edge in enumerate(edges):
-            table = f"{stage}_edge_{index}"
+            table = track_edge(edge, f"{stage}_edge_{index}")
             execute(f"""
                 CREATE TEMP TABLE {table} AS
                 SELECT s.* FROM {stage} AS s JOIN {route_table} AS r USING (row_id)
