@@ -143,6 +143,7 @@ def configure_models(
     )
     db.execute("INSTALL ai FROM community")
     db.execute("LOAD ai")
+    db.execute("SET duckdb_ai_max_concurrent_requests = 10")
     description = (
         f"Live profile {name} · decisions {decision.provider}/{decision.model} "
         f"({backend.decision_mode}) · structured output "
